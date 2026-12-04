@@ -372,10 +372,25 @@
     // Devuelve { ok, nrc } — nrc es el código de rechazo de la centralita (p. ej. "22" = condiciones no correctas)
     async clear() {
       const raw = await this.link.send("04", 10000);
-      const lines = cleanLines(raw);
-      if (lines.some(l => l.startsWith("44"))) return { ok: true };
-      const neg = lines.map(l => l.match(/7F04([0-9A-F]{2})/)).find(Boolean);
-      return { ok: false, nrc: neg ? neg[1] : null, raw: raw.replace(/[\r\n>]+/g, " ").trim() };
+      // Varias centralitas pueden contestar a la vez. En CAN cada trama empieza por un byte
+      // de longitud ("01 44 AA…" = respuesta positiva de 1 byte; el resto es relleno).
+      const msgs = cleanLines(raw).map(l => {
+        const b = hexBytes(l);
+        if (this.isCan && b.length && b[0] > 0 && b[0] < 8) return b.slice(1, 1 + b[0]);
+        return b;
+      });
+      const pos = msgs.some(m => m[0] === 0x44);
+      const negs = msgs.filter(m => m[0] === 0x7F && m[1] === 0x04).map(m => (m[2] ?? 0).toString(16).toUpperCase().padStart(2, "0"));
+      const txt = raw.replace(/[\r\n>]+/g, " ").trim();
+      if (pos) return { ok: true, pending: negs.includes("78") };
+      if (negs.length && negs.every(n => n === "78")) {
+        // "78" = la centralita aún está trabajando: esperamos y comprobamos si quedan averías
+        await new Promise(r => setTimeout(r, 3000));
+        const left = parseDtcs(await this.link.send("03", 8000), "03", this.isCan);
+        if (!left.length) return { ok: true };
+      }
+      const nrc = negs.find(n => n !== "78") || negs[0] || null;
+      return { ok: false, nrc, raw: txt };
     },
     // Imagen congelada: qué leían los sensores cuando se guardó la avería
     async freezeFrame() {

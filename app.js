@@ -199,7 +199,7 @@
     const ok = await confirmSheet("¿Borrar los códigos?", `Se apagará el testigo del motor y se reiniciarán los monitores de emisiones (el coche no pasará la prueba de emisiones de la ITV hasta que conduzcas unos días).${sev3 ? "<br><br><b style='color:var(--bad)'>Hay averías graves: borrarlas no las repara y volverán a aparecer.</b>" : ""}<br><br>Hazlo con el motor parado y el contacto puesto.`, "Borrar códigos", true);
     if (!ok || !await ensure()) return;
     const r = await OBD.clear();
-    if (r.ok) { toast("Códigos borrados"); scan(); return; }
+    if (r.ok) { toast("Códigos borrados · comprobando…"); setTimeout(scan, r.pending ? 3000 : 500); return; }
     const why = nrcWhy(r.nrc);
     sheet(`<h3>No se han borrado los códigos</h3><p style="color:var(--mut);line-height:1.5">${why}</p><small style="color:var(--mut)">Respuesta de la centralita: ${esc(r.raw || "ninguna")}${r.nrc ? " · código de rechazo " + r.nrc : ""}</small><button class="btn primary full" id="reScan" style="margin-top:16px">Volver a escanear</button>`);
     $("#reScan").onclick = () => { closeSheet(); scan(); };
