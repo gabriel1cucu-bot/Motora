@@ -71,23 +71,55 @@
     return null;
   }
 
-  function parseDtcs(raw, mode) {
+  // Modo 02 (imagen congelada): respuesta "42 PID TRAMA datos…"
+  function parseMode02(raw, pid) {
+    if (isError(raw)) return null;
+    for (const l of cleanLines(raw)) {
+      const i = l.indexOf("42" + pid);
+      if (i >= 0 && i % 2 === 0) return hexBytes(l.slice(i + 6));
+    }
+    return null;
+  }
+
+  // isCan: en CAN el primer byte tras 43/47/4A es el número de códigos. Muchos adaptadores
+  // muestran además los bytes de relleno de la trama (AA o 55): hay que ignorarlos usando ese número.
+  function parseDtcs(raw, mode, isCan) {
     if (isError(raw)) return [];
     const head = { "03": "43", "07": "47", "0A": "4A" }[mode];
+    const lines = cleanLines(raw);
+    const multi = lines.filter(l => /^[0-9A-F]:/.test(l));
+    const segs = multi.length ? [multi.map(l => l.slice(2)).join("")] : lines; // tramas ISO-TP "0:", "1:"…
     const codes = new Set();
-    for (const l of cleanLines(raw)) {
-      let s = l;
-      if (/^[0-9A-F]:/.test(s)) s = s.slice(2); // tramas multilínea ISO-TP "0:..."
-      const i = s.indexOf(head);
-      let data = i >= 0 ? s.slice(i + 2) : s;
-      let bytes = hexBytes(data);
-      if (bytes.length % 2 === 1) bytes = bytes.slice(1); // CAN: primer byte = número de códigos
-      for (let k = 0; k + 1 < bytes.length; k += 2) {
-        if (bytes[k] === 0 && bytes[k + 1] === 0) continue;
-        codes.add(decodeDtc(bytes[k], bytes[k + 1]));
+    for (const s of segs) {
+      let i = -1;
+      for (let j = 0; j + 1 < s.length; j += 2) if (s.substr(j, 2) === head) { i = j; break; }
+      if (i < 0) continue;
+      const b = hexBytes(s.slice(i + 2));
+      const can = isCan ?? (b.length % 2 === 1);
+      const pairs = can ? b.slice(1, 1 + 2 * b[0]) : b.slice(0, 6);
+      for (let k = 0; k + 1 < pairs.length; k += 2) {
+        if (pairs[k] === 0 && pairs[k + 1] === 0) continue;
+        codes.add(decodeDtc(pairs[k], pairs[k + 1]));
       }
     }
     return [...codes];
+  }
+
+  // Tramas CAN con cabecera (ATH1) -> Map(cabecera -> mensaje reensamblado ISO-TP).
+  // ext = direccionamiento extendido (BMW): el primer byte de datos es la dirección y se descarta.
+  function parseFrames(raw, hdrLen, ext) {
+    const out = new Map(), st = new Map();
+    for (const l of cleanLines(raw)) {
+      if (!/^[0-9A-F]+$/.test(l) || l.length < hdrLen + 4) continue;
+      const h = l.slice(0, hdrLen); let b = hexBytes(l.slice(hdrLen));
+      if (ext) b = b.slice(1);
+      const t = b[0] >> 4;
+      if (t === 0) out.set(h, b.slice(1, 1 + (b[0] & 15)));
+      else if (t === 1) st.set(h, { len: ((b[0] & 15) << 8) | b[1], d: b.slice(2) });
+      else if (t === 2 && st.has(h)) { const x = st.get(h); x.d.push(...b.slice(1)); if (x.d.length >= x.len) { out.set(h, x.d.slice(0, x.len)); st.delete(h); } }
+    }
+    for (const [h, x] of st) if (!out.has(h)) out.set(h, x.d);
+    return out;
   }
 
   function parseMonitors(bytes) {
@@ -163,6 +195,15 @@
     constructor() {
       this.name = "Simulador · Renault Express 1.5 Blue dCi";
       this.t = 0; this.rpm = 800; this.speed = 0; this.dtcs = ["P2463", "P0299"]; this.pending = ["P0401"]; this.soot = 78; this.dpfT = 180; this.regenMode = false;
+      this.hdr = "7DF"; this.h1 = false;
+      // Centralitas simuladas (petición -> respuesta), como en una Renault Express
+      this.ecus = {
+        "7E0": { rx: "7E8", name: "ECM K9K DIESEL", engine: true, dtcs: [] },
+        "740": { rx: "760", name: "UCH BCM", dtcs: [[0x91, 0x23, 0x13, 0x09]] },
+        "743": { rx: "763", name: "TDB CLUSTER", dtcs: [] },
+        "752": { rx: "772", name: "AIRBAG SRS", dtcs: [] },
+        "7B0": { rx: "7B8", name: "ABS ESP", dtcs: [[0x50, 0x35, 0x29, 0x08]] }
+      };
       this.cleared = false; this.coolant = 38; this.fuel = 62; this.distClear = 18420; this.warm = 255;
       this.timer = setInterval(() => this.step(), 200);
     }
@@ -189,7 +230,13 @@
       await new Promise(r => setTimeout(r, 25 + Math.random() * 30));
       const c = cmd.toUpperCase().replace(/\s/g, "");
       const h = (n, len = 1) => Math.round(Math.max(0, n)).toString(16).toUpperCase().padStart(len * 2, "0");
+      if (c.startsWith("AT")) {
+        if (c === "ATH1") this.h1 = true; else if (c === "ATH0") this.h1 = false;
+        else if (c === "ATD" || c === "ATZ") { this.h1 = false; this.hdr = "7DF"; }
+        else if (c.startsWith("ATSH")) this.hdr = c.slice(4);
+      }
       if (c.startsWith("AT")) return c === "ATRV" ? (this.rpm > 900 ? "14.2V" : "12.6V") + "\r>" : c === "ATI" ? "ELM327 v2.2\r>" : c === "ATDPN" ? "A6\r>" : "OK\r>";
+      if (this.hdr !== "7DF") return this.module(c);
       const load = Math.min(100, 18 + this.throttle * 0.7);
       const map = {
         "0100": "4100BE3FB813", "0120": "41208003A001", "0140": "414044000011", "0160": "416000000151", "0178": "417801" + h((this.dpfT + 30 + 40) * 10, 2), "017A": "417A01" + h((3 + this.soot * 0.22 + this.rpm / 900) * 100, 2) + "00000000", "017C": "417C01" + h((this.dpfT + 40) * 10, 2) + h((this.dpfT + 20 + 40) * 10, 2), "0180": "418000000001", "01A0": "41A004000000",
@@ -203,6 +250,8 @@
         "015C": "415C" + h(Math.max(20, this.coolant - 6) + 40), "01A6": "41A6" + h(1874320, 4),
         "0101": this.cleared ? "4101000FEBEB" : "4101820FEB00"
       };
+      if (c === "020200") return (this.dtcs.includes("P2463") ? "4202002463" : "4202000000") + "\r>";
+      if (/^02[0-9A-F]{2}00$/.test(c)) { const m = map["01" + c.slice(2, 4)]; return (m ? "42" + c.slice(2, 4) + "00" + m.slice(4) : "NO DATA") + "\r>"; }
       if (c === "03") return this.dtcs.length ? "43" + h(this.dtcs.length) + this.dtcs.map(enc).join("") + "\r>" : "4300\r>";
       if (c === "07") return this.pending.length ? "47" + h(this.pending.length) + this.pending.map(enc).join("") + "\r>" : "4700\r>";
       if (c === "0A") return "4A00\r>";
@@ -215,15 +264,68 @@
         return b1.toString(16).toUpperCase().padStart(2, "0") + code.slice(3);
       }
     }
+    module(c) {
+      const e = this.ecus[this.hdr]; if (!e || !this.h1) return "NO DATA\r>";
+      const encB = code => [("PCBU".indexOf(code[0]) << 6) | (parseInt(code[1], 16) << 4) | parseInt(code[2], 16), parseInt(code.slice(3), 16)];
+      if (e.engine) e.dtcs = [...this.dtcs.map(x => [...encB(x), 0x00, 0x09]), ...this.pending.filter(x => !this.dtcs.includes(x)).map(x => [...encB(x), 0x00, 0x04])];
+      let r;
+      if (c === "3E00") r = [0x7E, 0x00];
+      else if (c === "22F197") r = [0x62, 0xF1, 0x97, ...[...e.name].map(ch => ch.charCodeAt(0))];
+      else if (c === "1902FF") r = [0x59, 0x02, 0xFF, ...e.dtcs.flat()];
+      else if (c === "14FFFFFF") { r = [0x54]; e.dtcs = []; if (e.engine) { this.dtcs = []; this.pending = []; } }
+      else r = [0x7F, parseInt(c.slice(0, 2), 16), 0x11];
+      return isoTp(e.rx, r) + "\r>";
+    }
     disconnect() { clearInterval(this.timer); }
+  }
+
+  // Reproduce una grabación real: responde a cada comando con lo que contestó el coche (en orden, en bucle).
+  // La clave incluye la cabecera activa (ATSH) para distinguir las peticiones a cada centralita.
+  class ReplayElm {
+    constructor(data) {
+      this.name = "Grabación" + (data.car ? " · " + data.car : "");
+      this.map = new Map(); this.idx = new Map(); this.hdr = "";
+      let hdr = "";
+      for (const [c0, r] of data.log || []) {
+        const c = String(c0).toUpperCase().replace(/\s/g, "");
+        if (c.startsWith("ATSH")) hdr = c.slice(4); else if (c === "ATD" || c === "ATZ") hdr = "";
+        const k = c.startsWith("AT") ? c : hdr + "|" + c;
+        if (!this.map.has(k)) this.map.set(k, []);
+        this.map.get(k).push(String(r));
+      }
+    }
+    async connect(onLog) { onLog && onLog("Cargando grabación…"); }
+    async send(c0) {
+      await new Promise(r => setTimeout(r, 15));
+      const c = c0.toUpperCase().replace(/\s/g, "");
+      if (c.startsWith("ATSH")) this.hdr = c.slice(4); else if (c === "ATD" || c === "ATZ") this.hdr = "";
+      const k = c.startsWith("AT") ? c : this.hdr + "|" + c, arr = this.map.get(k);
+      if (!arr) return c.startsWith("AT") ? "OK\r>" : "NO DATA\r>";
+      const i = this.idx.get(k) || 0; this.idx.set(k, i + 1);
+      return arr[i % arr.length];
+    }
+    disconnect() {}
+  }
+
+  // Formatea una respuesta como tramas CAN con cabecera y relleno AA (como hacen muchos adaptadores)
+  function isoTp(rx, d) {
+    const hx = a => a.map(x => x.toString(16).toUpperCase().padStart(2, "0")).join("");
+    const pad = a => { while (a.length < 8) a.push(0xAA); return a; };
+    if (d.length <= 7) return rx + hx(pad([d.length, ...d]));
+    const out = [rx + hx([0x10 | (d.length >> 8), d.length & 255, ...d.slice(0, 6)])];
+    for (let i = 6, n = 1; i < d.length; i += 7, n++) out.push(rx + hx(pad([0x20 | (n & 15), ...d.slice(i, i + 7)])));
+    return out.join("\r");
   }
 
   // ---------- API de alto nivel ----------
   const OBD = {
     link: null, supported: new Set(), info: {},
     async connect(demo, onLog) {
-      this.link = demo ? new SimElm() : new BleElm();
+      this.link = demo === true ? new SimElm() : demo ? new ReplayElm(demo) : new BleElm();
       await this.link.connect(onLog);
+      // Grabación: guarda cada comando y la respuesta exacta del adaptador
+      const raw = this.link.send.bind(this.link);
+      this.link.send = async (c, t) => { const r = await raw(c, t); if (this.rec) this.rec.push([c, r]); return r; };
       const L = this.link;
       onLog && onLog("Inicializando adaptador…");
       await L.send("ATZ", 5000); await L.send("ATE0"); await L.send("ATL0"); await L.send("ATS0"); await L.send("ATH0");
@@ -241,7 +343,9 @@
         if (!(b[3] & 1)) break;
       }
       const proto = await L.send("ATDPN");
-      this.info = { adapter: L.name, protocol: cleanLines(proto)[0] || "Auto" };
+      const pn = (cleanLines(proto)[0] || "").replace(/^A/, ""); this.pn = pn;
+      this.isCan = /^[0-9A-F]$/.test(pn) ? /^[6-9ABC]$/.test(pn) : undefined;
+      this.info = { adapter: L.name, protocol: (this.isCan ? "CAN" : "OBD") + (pn ? " (" + pn + ")" : "") };
       onLog && onLog("Conectado");
       return this.info;
     },
@@ -260,12 +364,33 @@
       const m = raw.match(/(\d+\.\d+)/); return m ? parseFloat(m[1]) : null;
     },
     async dtcs() {
-      const stored = parseDtcs(await this.link.send("03", 8000), "03");
-      const pending = parseDtcs(await this.link.send("07", 8000), "07");
-      const permanent = parseDtcs(await this.link.send("0A", 8000), "0A");
+      const stored = parseDtcs(await this.link.send("03", 8000), "03", this.isCan);
+      const pending = parseDtcs(await this.link.send("07", 8000), "07", this.isCan);
+      const permanent = parseDtcs(await this.link.send("0A", 8000), "0A", this.isCan);
       return { stored, pending, permanent };
     },
-    async clear() { const r = await this.link.send("04", 8000); return /44/.test(r.replace(/\s/g, "")); },
+    // Devuelve { ok, nrc } — nrc es el código de rechazo de la centralita (p. ej. "22" = condiciones no correctas)
+    async clear() {
+      const raw = await this.link.send("04", 10000);
+      const lines = cleanLines(raw);
+      if (lines.some(l => l.startsWith("44"))) return { ok: true };
+      const neg = lines.map(l => l.match(/7F04([0-9A-F]{2})/)).find(Boolean);
+      return { ok: false, nrc: neg ? neg[1] : null, raw: raw.replace(/[\r\n>]+/g, " ").trim() };
+    },
+    // Imagen congelada: qué leían los sensores cuando se guardó la avería
+    async freezeFrame() {
+      const b = parseMode02(await this.link.send("020200"), "02");
+      if (!b || b.length < 2 || (b[0] === 0 && b[1] === 0)) return null;
+      const vals = [];
+      for (const pid of ["0C", "0D", "05", "04", "0B", "0F", "11", "06", "07", "42", "2F"]) {
+        if (!this.has(pid)) continue;
+        const d = parseMode02(await this.link.send("02" + pid + "00"), pid);
+        if (!d) continue;
+        try { const v = PIDS[pid].f(d); if (v != null && !isNaN(v)) vals.push({ pid, n: PIDS[pid].n, u: PIDS[pid].u, v }); } catch (e) {}
+      }
+      return { code: decodeDtc(b[0], b[1]), vals };
+    },
+    rec: null,
     async monitors() { return parseMonitors(parseMode01(await this.link.send("0101"), "01")); },
     async vin() {
       const raw = await this.link.send("0902", 8000);
@@ -275,8 +400,117 @@
       let s = ""; for (const b of hexBytes(hex)) if (b >= 48 && b <= 90) s += String.fromCharCode(b);
       return s.length >= 17 ? s.slice(-17) : (s || null);
     },
+    // ---------- Todas las centralitas (UDS ISO 14229 / KWP2000 sobre CAN) ----------
+    // Modos: "11" = CAN 11 bits (la mayoría de marcas), "29" = CAN 29 bits (ISO 15765-4),
+    // "bmw" = direccionamiento extendido de BMW por D-CAN (experimental, requiere un ELM327 que admita ATCEA).
+    abort: false,
+    async at(cmd) { const r = await this.link.send(cmd, 2000); return !/\?/.test(r); },
+    async prepScan(mode, slow) {
+      const L = this.link;
+      if (this.isCan === false) throw new Error("Este coche no usa bus CAN (suele ser anterior a 2008). El escaneo de todas las centralitas solo funciona en coches con CAN.");
+      const p = this.pn || "6", is250 = p === "8" || p === "9" || p === "B" || p === "C";
+      await L.send(mode === "29" ? (is250 ? "ATSP9" : "ATSP7") : (is250 ? "ATSP8" : "ATSP6"));
+      await L.send("ATH1"); await L.send("ATAT0"); await L.send(slow ? "ATST64" : "ATST19");
+      if (mode === "29") { this.filterOk = await this.at("ATCF18DAF100") && await this.at("ATCM1FFFFF00"); }
+      else if (mode === "bmw") { this.filterOk = await this.at("ATCF600") && await this.at("ATCM700"); }
+      else { this.filterOk = await this.at("ATCF700") && await this.at("ATCM700"); }
+    },
+    // light = solo cambiar la cabecera (para sondear: la respuesta a 3E00 cabe en una trama y no hace falta control de flujo)
+    async setTarget(m, light) {
+      const L = this.link, hx = (n, l) => n.toString(16).toUpperCase().padStart(l, "0");
+      if (light && m.mode === "11") { await L.send("ATSH" + hx(m.tx, 3)); if (!this.filterOk) await L.send("ATCRA" + hx(m.tx + 8, 3)); return; }
+      if (light && m.mode === "29") { await L.send("ATSH18DA" + hx(m.addr, 2) + "F1"); return; }
+      if (m.mode === "29") { const h = "18DA" + hx(m.addr, 2) + "F1"; await L.send("ATSH" + h); await L.send("ATFCSH" + h); await L.send("ATFCSD300000"); }
+      else if (m.mode === "bmw") { await L.send("ATSH6F1"); m.ceaOk = await this.at("ATCEA" + hx(m.addr, 2)); await L.send("ATFCSH6F1"); await L.send("ATFCSD" + hx(m.addr, 2) + "300000"); }
+      else { await L.send("ATSH" + hx(m.tx, 3)); await L.send("ATFCSH" + hx(m.tx, 3)); await L.send("ATFCSD300000"); if (!this.filterOk) await L.send("ATCRA" + hx(m.tx + 8, 3)); }
+      await L.send("ATFCSM1");
+    },
+    // Envía una petición a la centralita activa y devuelve la respuesta ya reensamblada (bytes) o null
+    async req(m, hex, timeout = 3000) {
+      for (let tries = 0; tries < 3; tries++) {
+        const raw = await this.link.send(hex, timeout);
+        const fr = parseFrames(raw, m.mode === "29" ? 8 : 3, m.mode === "bmw");
+        let p = null;
+        if (m.rx && fr.has(m.rx)) p = fr.get(m.rx);
+        else if (!m.rx && fr.size) { m.rx = fr.keys().next().value; p = fr.get(m.rx); }
+        if (p && p[0] === 0x7F && p[2] === 0x78) { await new Promise(r => setTimeout(r, 1200)); continue; } // "respuesta pendiente"
+        return p;
+      }
+      return null;
+    },
+    async restore() {
+      const L = this.link;
+      await L.send("ATD"); await L.send("ATE0"); await L.send("ATL0"); await L.send("ATS0"); await L.send("ATH0"); await L.send("ATAT1");
+      await L.send("ATSP" + (this.pn || "0"));
+      if (!this.pn) await L.send("0100", 12000);
+    },
+    async readModule(m) {
+      // Nombre (UDS 22 F197), si la centralita lo da
+      const n = await this.req(m, "22F197");
+      if (n && n[0] === 0x62) m.ident = String.fromCharCode(...n.slice(3).filter(b => b >= 32 && b < 127)).trim();
+      // Averías: UDS 19 02 FF; si no lo admite, KWP2000 18 02 FF 00
+      m.dtcs = []; m.proto = "UDS";
+      const r = await this.req(m, "1902FF", 4000);
+      if (r && r[0] === 0x59) {
+        for (let i = 3; i + 4 <= r.length; i += 4) {
+          const [a, b, ftb, st] = r.slice(i, i + 4);
+          if (!(st & 0x0D)) continue; // ni activa, ni pendiente, ni confirmada
+          m.dtcs.push({ hex: [a, b, ftb].map(x => x.toString(16).toUpperCase().padStart(2, "0")).join(""), code: decodeDtc(a, b), ftb, st });
+        }
+      } else if (r && r[0] === 0x7F) {
+        const k = await this.req(m, "1802FF00", 4000);
+        if (k && k[0] === 0x58) {
+          m.proto = "KWP2000";
+          for (let i = 2; i + 3 <= k.length; i += 3) {
+            const [a, b, st] = k.slice(i, i + 3);
+            m.dtcs.push({ hex: [a, b].map(x => x.toString(16).toUpperCase().padStart(2, "0")).join(""), code: decodeDtc(a, b), ftb: null, st: st & 0x60 ? 0x09 : 0x04 });
+          }
+        } else m.noDtc = true;
+      } else m.noDtc = true;
+    },
+    async scanAll(mode, onProgress) {
+      this.abort = false;
+      const found = [];
+      const pass = async md => {
+        await this.prepScan(md, false);
+        const list = md === "29" ? [...Array(256).keys()].map(a => ({ addr: a }))
+          : md === "bmw" ? [...Array(128).keys()].map(a => ({ addr: a }))
+          : [...Array(248).keys()].map(i => ({ tx: 0x700 + i }));
+        const rxSeen = new Set();
+        for (let i = 0; i < list.length && !this.abort; i++) {
+          const m = { mode: md, ...list[i] };
+          if (m.tx && rxSeen.has(m.tx.toString(16).toUpperCase())) continue; // es la respuesta de otra centralita
+          onProgress && onProgress({ phase: "buscar", mode: md, i, n: list.length, found: found.length });
+          await this.setTarget(m, md !== "bmw" || i > 0);
+          if (md === "bmw" && i === 0 && m.ceaOk === false) throw new Error("Tu adaptador no admite el direccionamiento extendido que usa BMW (comando ATCEA). Hace falta un ELM327 original v1.4b o superior, o un adaptador compatible con BMW.");
+          const r = await this.req(m, "3E00", 1500);
+          if (r && r.length) { found.push(m); rxSeen.add(m.rx); }
+        }
+        await this.prepScan(md, true);
+        for (let j = 0; j < found.length && !this.abort; j++) {
+          const m = found[j]; if (m.mode !== md) continue;
+          onProgress && onProgress({ phase: "leer", mode: md, i: j, n: found.length, found: found.length, m });
+          await this.setTarget(m); await this.readModule(m);
+        }
+      };
+      try {
+        if (mode === "bmw") await pass("bmw");
+        else { await pass("11"); if (found.length <= 1 && !this.abort) await pass("29"); }
+      } finally { await this.restore(); }
+      return found;
+    },
+    // Borra las averías de una centralita: UDS 14 FFFFFF, o KWP2000 14 FF00
+    async clearModule(m) {
+      try {
+        await this.prepScan(m.mode, true); await this.setTarget(m);
+        let r = await this.req(m, "14FFFFFF", 6000);
+        if (r && r[0] === 0x7F && (r[2] === 0x11 || r[2] === 0x12 || r[2] === 0x13)) r = await this.req(m, "14FF00", 6000);
+        if (r && r[0] === 0x54) return { ok: true };
+        return { ok: false, nrc: r && r[0] === 0x7F ? r[2].toString(16).toUpperCase().padStart(2, "0") : null };
+      } finally { await this.restore(); }
+    },
     disconnect() { this.link && this.link.disconnect(); this.link = null; },
-    PIDS, decodeDtc, parseDtcs, parseMode01
+    PIDS, decodeDtc, parseDtcs, parseMode01, parseFrames
   };
   window.OBD = OBD;
 })();

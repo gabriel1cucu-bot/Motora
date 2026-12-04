@@ -11,7 +11,7 @@
   // ---------- UI básica ----------
   function toast(msg, ms = 2600) { const t = $("#toast"); t.textContent = msg; t.classList.add("show"); clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove("show"), ms); }
   function sheet(html) { $("#sheetBody").innerHTML = html; $("#sheet").classList.add("open"); $("#sheetBg").classList.add("open"); }
-  function closeSheet() { $("#sheet").classList.remove("open"); $("#sheetBg").classList.remove("open"); }
+  function closeSheet() { $("#sheet").classList.remove("open"); $("#sheetBg").classList.remove("open"); S.graphK = null; }
   $("#sheetBg").onclick = closeSheet;
   function confirmSheet(title, text, okLabel, danger) {
     return new Promise(res => {
@@ -46,10 +46,10 @@
     setChip("busy", "Conectando…");
     try {
       const info = await OBD.connect(demo, m => setChip("busy", m));
-      S.connected = true; S.demo = demo; S.info = info;
-      setChip("on", demo ? "Demo" : "Conectado");
+      S.connected = true; S.demo = demo === true; S.info = info;
+      setChip("on", demo === true ? "Demo" : demo ? "Grabación" : "Conectado");
       OBD.link.onDisconnect = () => { S.connected = false; setChip("off", "Desconectado"); toast("Se ha perdido la conexión con el adaptador"); renderHome(); };
-      toast(demo ? "Modo demo: coche simulado con averías de ejemplo" : "Conectado a " + info.adapter);
+      toast(demo === true ? "Modo demo: coche simulado con averías de ejemplo" : demo ? "Reproduciendo una grabación" : "Conectado a " + info.adapter);
       renderHome();
       quickCheck();
       return true;
@@ -130,9 +130,10 @@
     try {
       const d = await OBD.dtcs();
       const mon = await OBD.monitors();
+      const ff = d.stored.length ? await OBD.freezeFrame() : null;
       const volt = await OBD.voltage();
       const codes = [...d.stored.map(c => ({ code: c, type: "stored" })), ...d.pending.filter(c => !d.stored.includes(c)).map(c => ({ code: c, type: "pending" })), ...d.permanent.filter(c => !d.stored.includes(c)).map(c => ({ code: c, type: "permanent" }))];
-      S.last = { ...S.last, scanned: true, when: Date.now(), codes, volt, mil: mon ? mon.mil : null, ready: mon ? { notReady: mon.list.filter(m => !m.ready).length, list: mon.list, diesel: mon.diesel } : S.last.ready };
+      S.last = { ...S.last, scanned: true, when: Date.now(), codes, volt, freeze: ff, mil: mon ? mon.mil : null, ready: mon ? { notReady: mon.list.filter(m => !m.ready).length, list: mon.list, diesel: mon.diesel } : S.last.ready };
       store.set("last", S.last);
       const h = store.get("history", []); h.unshift({ when: S.last.when, codes: codes.map(c => c.code), score: healthScore(S.last), demo: S.demo }); store.set("history", h.slice(0, 50));
       renderDtcs(); renderHistory(); renderHome();
@@ -173,23 +174,106 @@
       <small style="color:var(--mut)">Rango típico en talleres independientes en España. Pide siempre presupuesto.</small>
       <div class="row gap" style="margin-top:18px"><a class="btn" style="flex:1;text-align:center;text-decoration:none" target="_blank" rel="noopener" href="https://www.google.com/search?q=${encodeURIComponent(code + " " + (S.last.vinMake || "") + " avería solución")}">Buscar soluciones</a><button class="btn primary" style="flex:1" id="shareDtc">Compartir con el taller</button></div>`);
     $("#shareDtc").onclick = () => shareText(`${code}: ${x.d}\nGravedad: ${SEV[x.sev][0]}\nCausas probables: ${x.c.join("; ")}\nVIN: ${S.last.vin || "—"}`);
+    const ff = S.last.freeze && S.last.freeze.code === code ? S.last.freeze : null;
+    const extra = document.createElement("div");
+    extra.innerHTML = ffHtml(ff) + `<button class="btn full" id="aiDtc" style="margin-top:14px">Explicar con IA para mi coche</button>`;
+    $("#sheetBody").insertBefore(extra, $("#sheetBody").lastElementChild);
+    $("#aiDtc").onclick = () => explainAI({ code, module: "Motor (OBD estándar)", desc: x.d, status: TYPE[type], freeze: ff });
   }
   async function shareText(t) {
     if (navigator.share) { try { await navigator.share({ title: "Diagnóstico Motora", text: t }); } catch (e) {} }
     else { try { await navigator.clipboard.writeText(t); toast("Copiado al portapapeles"); } catch (e) { toast("No se pudo copiar"); } }
   }
+  function nrcWhy(nrc) {
+    return ({
+      "22": "La centralita rechaza el borrado en estas condiciones. Casi siempre es porque el motor está en marcha: <b>apaga el motor, deja solo el contacto puesto</b> (todas las luces del cuadro encendidas) y vuelve a intentarlo.",
+      "11": "La centralita no admite el borrado de averías por OBD estándar. Hace falta una herramienta de taller de la marca.",
+      "12": "La centralita no admite el borrado de averías por OBD estándar. Hace falta una herramienta de taller de la marca.",
+      "31": "La centralita no admite el borrado de averías por OBD estándar. Hace falta una herramienta de taller de la marca.",
+      "33": "La centralita exige un acceso de seguridad que solo tiene la herramienta de taller de la marca.",
+      "78": "La centralita sigue procesando la orden. Espera unos segundos y vuelve a escanear para ver si se han borrado."
+    })[nrc] || "No ha llegado la confirmación. Apaga el motor, deja el contacto puesto y vuelve a intentarlo. Si sigue igual, vuelve a escanear: a veces se borran aunque no llegue la respuesta.";
+  }
   $("#clearBtn").onclick = async () => {
     const sev3 = S.last.codes.some(c => info(c.code).sev === 3);
     const ok = await confirmSheet("¿Borrar los códigos?", `Se apagará el testigo del motor y se reiniciarán los monitores de emisiones (el coche no pasará la prueba de emisiones de la ITV hasta que conduzcas unos días).${sev3 ? "<br><br><b style='color:var(--bad)'>Hay averías graves: borrarlas no las repara y volverán a aparecer.</b>" : ""}<br><br>Hazlo con el motor parado y el contacto puesto.`, "Borrar códigos", true);
     if (!ok || !await ensure()) return;
-    const done = await OBD.clear();
-    toast(done ? "Códigos borrados" : "La centralita no ha confirmado el borrado");
-    if (done) scan();
+    const r = await OBD.clear();
+    if (r.ok) { toast("Códigos borrados"); scan(); return; }
+    const why = nrcWhy(r.nrc);
+    sheet(`<h3>No se han borrado los códigos</h3><p style="color:var(--mut);line-height:1.5">${why}</p><small style="color:var(--mut)">Respuesta de la centralita: ${esc(r.raw || "ninguna")}${r.nrc ? " · código de rechazo " + r.nrc : ""}</small><button class="btn primary full" id="reScan" style="margin-top:16px">Volver a escanear</button>`);
+    $("#reScan").onclick = () => { closeSheet(); scan(); };
   };
   function renderHistory() {
     const h = store.get("history", []);
     $("#history").innerHTML = h.length ? h.slice(0, 15).map(x => `<div class="item"><div class="k">${new Date(x.when).toLocaleString("es-ES", { dateStyle: "medium", timeStyle: "short" })}${x.demo ? " · demo" : ""}<small>${x.codes.length ? x.codes.join(", ") : "Sin averías"}</small></div><span class="v" style="color:${x.score >= 80 ? "var(--ok)" : x.score >= 55 ? "var(--warn)" : "var(--bad)"}">${x.score ?? "—"}</span></div>`).join("") : `<p style="color:var(--mut);font-size:14px;margin:0 2px">Aún no hay escaneos.</p>`;
   }
+
+  // ---------- Todas las centralitas ----------
+  const hx2 = (n, l = 2) => n.toString(16).toUpperCase().padStart(l, "0");
+  function ecuName(m) {
+    if (m.ident) return m.ident;
+    if (m.mode === "bmw") return ECU_NAMES.bmw[m.addr] || "Centralita 0x" + hx2(m.addr);
+    if (m.mode === "11") return ECU_NAMES.std[m.tx] || "Centralita " + hx2(m.tx, 3);
+    return "Centralita 0x" + hx2(m.addr);
+  }
+  function ecuAddr(m) { return m.mode === "11" ? `CAN ${hx2(m.tx, 3)} → ${m.rx}` : m.mode === "29" ? `CAN 29 bits 18DA${hx2(m.addr)}F1` : `BMW D-CAN 0x${hx2(m.addr)}`; }
+  function ecuDtcText(m, d) {
+    if (m.mode === "bmw") return `Código propio de BMW. Búscalo como «BMW ${d.hex}» o léelo con una herramienta de BMW para ver su significado exacto.`;
+    const db = DTC_DB[d.code], ftb = d.ftb != null ? FTB[d.ftb] : "";
+    return (db ? db.d : DTC_FAMILY(d.code) + " (el significado exacto depende del fabricante)") + (ftb ? " · " + ftb : "");
+  }
+  const stTxt = st => st & 1 ? "activa" : st & 8 ? "memorizada" : "pendiente";
+  function renderEcus() {
+    const mods = S.last.modules, box = $("#ecuList");
+    if (!mods) { box.innerHTML = ""; return; }
+    if (!mods.length) { box.innerHTML = `<div class="card"><p>Ninguna centralita ha respondido. Puede que el coche tenga una pasarela de seguridad que bloquea el acceso, que no use bus CAN o que tu adaptador no admita este tipo de consulta.</p></div>`; return; }
+    const total = mods.reduce((n, m) => n + (m.dtcs ? m.dtcs.length : 0), 0);
+    box.innerHTML = `<p style="color:var(--mut);font-size:13px;margin:4px 2px 10px">${mods.length} centralitas · ${total} avería${total === 1 ? "" : "s"} · ${new Date(S.last.modWhen).toLocaleString("es-ES", { dateStyle: "short", timeStyle: "short" })}</p>` + mods.map((m, i) => `
+      <div class="item ecu ${m.dtcs && m.dtcs.length ? "has" : ""}" data-i="${i}" role="button" tabindex="0" style="margin-bottom:8px">
+        <div class="top2"><div><b>${esc(ecuName(m))}</b><small style="display:block">${esc(ecuAddr(m))} · ${m.proto || "UDS"}</small></div>
+        <span class="cnt">${m.noDtc ? "sin datos" : m.dtcs.length ? m.dtcs.length + (m.dtcs.length > 1 ? " averías" : " avería") : "OK"}</span></div>
+        <div class="ecu-d hidden">${m.noDtc ? `<small>Esta centralita no responde a la lectura de averías estándar.</small>` : m.dtcs.length ? m.dtcs.map((d, j) => `
+          <div class="row"><div><code>${m.mode === "bmw" ? d.hex : d.code + (d.ftb ? "-" + hx2(d.ftb) : "")}</code> <span class="tag" style="font-size:11px;padding:2px 7px;border-radius:99px;background:#ffffff10;color:var(--mut)">${stTxt(d.st)}</span><div style="font-size:13.5px;line-height:1.4;margin-top:3px">${esc(ecuDtcText(m, d))}</div></div>
+          <div class="row gap" style="flex:none"><button class="btn small" data-ai="${i}:${j}">IA</button><a class="btn small" style="text-decoration:none" target="_blank" rel="noopener" href="https://www.google.com/search?q=${encodeURIComponent((m.mode === "bmw" ? "BMW " + d.hex : d.code + (d.ftb ? "-" + hx2(d.ftb) : "") + " " + (S.last.vinMake || "") + " " + ecuName(m)) + " avería")}">Buscar</a></div></div>`).join("") + `<button class="btn danger small" data-clear="${i}">Borrar averías de esta centralita</button>` : `<small>Sin averías.</small>`}</div>
+      </div>`).join("");
+    $$(".ecu").forEach(e => e.onclick = ev => { if (ev.target.closest("a,button")) return; e.querySelector(".ecu-d").classList.toggle("hidden"); });
+    $$("[data-clear]").forEach(b => b.onclick = () => clearEcu(+b.dataset.clear));
+    $$("[data-ai]").forEach(b => b.onclick = () => {
+      const [i, j] = b.dataset.ai.split(":").map(Number), m = S.last.modules[i], d = m.dtcs[j];
+      explainAI({ code: m.mode === "bmw" ? "BMW " + d.hex : d.code + (d.ftb ? "-" + hx2(d.ftb) : ""), module: ecuName(m), desc: ecuDtcText(m, d), status: stTxt(d.st) });
+    });
+  }
+  async function clearEcu(i) {
+    const m = S.last.modules[i];
+    if (!await confirmSheet("Borrar averías", `Se borrarán las averías de <b>${esc(ecuName(m))}</b>. Hazlo con el motor apagado y el contacto puesto. Si el fallo sigue presente, volverá a aparecer.`, "Borrar", true) || !await ensure()) return;
+    stopLive();
+    try {
+      const r = await OBD.clearModule(m);
+      if (r.ok) { m.dtcs = []; store.set("last", S.last); renderEcus(); toast("Averías borradas en " + ecuName(m)); }
+      else sheet(`<h3>No se han borrado</h3><p style="color:var(--mut);line-height:1.5">${nrcWhy(r.nrc)}</p>${r.nrc ? `<small style="color:var(--mut)">Código de rechazo ${r.nrc}</small>` : ""}`);
+    } catch (e) { toast(e.message || String(e)); }
+  }
+  $("#ecuScan").onclick = async () => {
+    if (S.ecuBusy) { OBD.abort = true; $("#ecuMsg").textContent = "Deteniendo…"; return; }
+    if (!await ensure()) return;
+    stopLive();
+    const btn = $("#ecuScan"), bar = $("#ecuBar"), msg = $("#ecuMsg");
+    S.ecuBusy = true; btn.textContent = "Detener"; bar.classList.remove("hidden");
+    try {
+      const mods = await OBD.scanAll($("#ecuMode").value, p => {
+        const pct = p.phase === "buscar" ? p.i / p.n * 80 : 80 + (p.i + 1) / Math.max(1, p.n) * 20;
+        bar.firstElementChild.style.width = pct.toFixed(1) + "%";
+        msg.textContent = p.phase === "buscar" ? `Buscando centralitas${p.mode === "29" ? " (29 bits)" : ""}… ${p.found} encontradas` : `Leyendo ${ecuName(p.m)}…`;
+      });
+      S.last.modules = mods; S.last.modWhen = Date.now(); store.set("last", S.last);
+      renderEcus(); msg.textContent = OBD.abort ? "Escaneo detenido." : "";
+      if ("vibrate" in navigator) navigator.vibrate(60);
+    } catch (e) {
+      msg.textContent = "";
+      sheet(`<h3>No se ha podido escanear</h3><p style="color:var(--mut);line-height:1.5">${esc(e.message || e)}</p>`);
+    } finally { S.ecuBusy = false; btn.textContent = "Escanear"; bar.classList.add("hidden"); }
+  };
 
   // ---------- En vivo ----------
   const FAST = ["0C", "0D"], SLOW = ["05", "04", "11", "10", "0B", "0F", "06", "07", "0E", "2F", "5C", "46", "33", "7C", "7A", "78"];
@@ -214,16 +298,40 @@
   function stopLive() { S.polling = false; liveToken++; }
   function buildSensorList(pids) {
     const all = pids.filter(p => !["0C", "0D", "05"].includes(p));
-    $("#sensorList").innerHTML = all.map(p => { const d = OBD.PIDS[p]; return `<div class="item" id="s-${d.k}"><div class="k">${d.n}<small>PID 01 ${p}</small></div><canvas width="140" height="52"></canvas><span class="v">—</span></div>`; }).join("");
+    $("#sensorList").innerHTML = all.map(p => { const d = OBD.PIDS[p]; return `<div class="item" id="s-${d.k}" data-graph="${d.k}" role="button" tabindex="0"><div class="k">${d.n}<small>Toca para ver la gráfica</small></div><canvas width="140" height="52"></canvas><span class="v">—</span></div>`; }).join("");
+    $$("[data-graph]").forEach(e => e.onclick = () => graphSheet(e.dataset.graph));
+  }
+  $$(".gauge").forEach(g => { g.style.cursor = "pointer"; g.onclick = () => graphSheet(g.dataset.k); });
+  function pidOf(k) { const e = Object.entries(OBD.PIDS).find(([, d]) => d.k === k); return e ? e[1] : { n: k, u: "" }; }
+  function graphSheet(k) {
+    const d = pidOf(k);
+    sheet(`<h3>${esc(d.n)}</h3><div class="trip" style="grid-template-columns:repeat(3,1fr);margin:10px 0"><div><small>Ahora</small><b id="gNow">—</b></div><div><small>Mínimo</small><b id="gMin">—</b></div><div><small>Máximo</small><b id="gMax">—</b></div></div>
+      <canvas id="gC" style="width:100%;height:220px;display:block"></canvas><small style="color:var(--mut)">Últimas 300 lecturas · se actualiza en directo</small>`);
+    S.graphK = k; drawGraph();
+  }
+  function drawGraph() {
+    const c = $("#gC"), h = S.hist[S.graphK] || [];
+    if (!c || !$("#sheet").classList.contains("open")) { S.graphK = null; return; }
+    const d = pidOf(S.graphK), dec = v => fmt(v, Math.abs(v) < 20 ? 1 : 0) + " " + d.u;
+    const w = c.clientWidth * devicePixelRatio, hh = c.clientHeight * devicePixelRatio; c.width = w; c.height = hh;
+    const x = c.getContext("2d"); x.clearRect(0, 0, w, hh);
+    if (!h.length) return;
+    const mn = Math.min(...h), mx = Math.max(...h), r = mx - mn || 1;
+    $("#gNow").textContent = dec(h[h.length - 1]); $("#gMin").textContent = dec(mn); $("#gMax").textContent = dec(mx);
+    x.strokeStyle = "#253041"; x.lineWidth = 1;
+    for (let i = 1; i < 4; i++) { const y = hh * i / 4; x.beginPath(); x.moveTo(0, y); x.lineTo(w, y); x.stroke(); }
+    x.beginPath(); h.forEach((v, i) => { const px = h.length < 2 ? w : i / (h.length - 1) * w, py = hh - 8 - (v - mn) / r * (hh - 16); i ? x.lineTo(px, py) : x.moveTo(px, py); });
+    x.strokeStyle = "#c6f432"; x.lineWidth = 2.5 * devicePixelRatio; x.lineJoin = "round"; x.stroke();
   }
   function setLive(k, v) {
     S.live[k] = v;
-    const h = S.hist[k] || (S.hist[k] = []); h.push(v); if (h.length > 60) h.shift();
+    const h = S.hist[k] || (S.hist[k] = []); h.push(v); if (h.length > 300) h.shift();
     const g = document.querySelector(`.gauge[data-k="${k}"]`);
     if (g) { const max = +g.dataset.max; g.querySelector("b").textContent = fmt(v, k === "volt" ? 1 : 0); const f = g.querySelector(".g-fg"); f.style.strokeDashoffset = 200 - 200 * Math.min(1, Math.max(0, v / max)) * 0.94;
       f.style.stroke = (k === "coolant" && v > 105) || (k === "volt" && (v < 11.8 || v > 15)) || (k === "rpm" && v > 5500) ? "var(--bad)" : "var(--accent)"; }
     const row = document.getElementById("s-" + k);
-    if (row) { const pid = Object.entries(OBD.PIDS).find(([, d]) => d.k === k)[1]; row.querySelector(".v").textContent = fmt(v, Math.abs(v) < 20 && pid.u !== "°C" ? 1 : 0) + " " + pid.u; spark(row.querySelector("canvas"), h); }
+    if (row) { const pid = Object.entries(OBD.PIDS).find(([, d]) => d.k === k)[1]; row.querySelector(".v").textContent = fmt(v, Math.abs(v) < 20 && pid.u !== "°C" ? 1 : 0) + " " + pid.u; spark(row.querySelector("canvas"), h.slice(-60)); }
+    if (S.graphK === k) drawGraph();
     if (k === "coolant") S.last.coolant = v;
     if (S.rec) S.rec.rows.push([Date.now(), k, v]);
   }
@@ -476,8 +584,136 @@
   $("#exportAll").onclick = () => { const o = {}; Object.keys(localStorage).filter(k => k.startsWith("motora.")).forEach(k => o[k] = localStorage.getItem(k)); download("motora-copia.json", JSON.stringify(o, null, 2), "application/json"); };
   $("#wipeAll").onclick = async () => { if (await confirmSheet("Borrar todos los datos", "Se eliminarán del móvil el historial, el plan de mantenimiento y los informes. No se puede deshacer.", "Borrar todo", true)) { Object.keys(localStorage).filter(k => k.startsWith("motora.")).forEach(k => localStorage.removeItem(k)); location.reload(); } };
 
+  // ---------- Imagen congelada ----------
+  function ffHtml(ff) {
+    if (!ff || !ff.vals.length) return "";
+    return `<h4>Cuando apareció la avería</h4><p style="margin:0 0 8px;color:var(--mut);font-size:13px">Lo que leían los sensores en el momento en que se guardó. Úsalo para repetir esas condiciones en una prueba.</p>
+      <div class="trip" style="grid-template-columns:repeat(3,1fr);text-align:left">${ff.vals.map(v => `<div><small>${esc(v.n)}</small><b>${fmt(v.v, Math.abs(v.v) < 20 && v.u !== "°C" ? 1 : 0)} ${esc(v.u)}</b></div>`).join("")}</div>`;
+  }
+
+  // ---------- Informe completo ----------
+  function buildReport() {
+    const l = S.last, L = [];
+    L.push("INFORME DE DIAGNÓSTICO · MOTORA", new Date().toLocaleString("es-ES"));
+    L.push(`Vehículo: ${[l.vinMake, l.vinYear].filter(Boolean).join(" ") || "—"}${l.vin ? " · VIN " + l.vin : ""}`);
+    if (S.info) L.push(`Adaptador: ${S.info.adapter} · ${S.info.protocol}`);
+    if (l.volt != null) L.push(`Batería: ${fmt(l.volt, 2)} V`);
+    L.push("", "MOTOR (OBD estándar)" + (l.mil ? " · testigo ENCENDIDO" : ""));
+    if (!l.scanned) L.push("  Sin escanear");
+    else if (!l.codes.length) L.push("  Sin averías");
+    else l.codes.forEach(c => L.push(`  ${c.code} [${({ stored: "confirmada", pending: "pendiente", permanent: "permanente" })[c.type]}] ${info(c.code).d}`));
+    if (l.freeze && l.freeze.vals.length) L.push(`  Imagen congelada de ${l.freeze.code}: ` + l.freeze.vals.map(v => `${v.n} ${fmt(v.v, 1)} ${v.u}`).join("; "));
+    if (l.ready) L.push("", "PRUEBA DE EMISIONES", ...l.ready.list.map(m => `  ${m.n}: ${m.ready ? "completo" : "incompleto"}`));
+    if (l.modules) {
+      L.push("", `CENTRALITAS (${l.modules.length})`);
+      l.modules.forEach(m => {
+        L.push(`  ${ecuName(m)} · ${ecuAddr(m)}: ${m.noDtc ? "no da averías" : m.dtcs.length ? m.dtcs.length + " avería(s)" : "OK"}`);
+        (m.dtcs || []).forEach(d => L.push(`    ${m.mode === "bmw" ? d.hex : d.code + (d.ftb ? "-" + hx2(d.ftb) : "")} [${stTxt(d.st)}] ${ecuDtcText(m, d)}`));
+      });
+    }
+    const ai = store.get("aiCache", {}), mine = Object.entries(ai).filter(([k]) => k.startsWith(carKey() + "|"));
+    if (mine.length) { L.push("", "EXPLICACIONES (IA)"); mine.forEach(([k, v]) => L.push("", "  " + k.split("|").slice(1).join(" · "), v)); }
+    return L.join("\n");
+  }
+  $("#reportBtn").onclick = () => shareText(buildReport());
+  $("#reportJson").onclick = () => download("motora-informe.json", JSON.stringify({ fecha: new Date().toISOString(), info: S.info || null, ...S.last }, null, 2), "application/json");
+
+  // ---------- Explicaciones con IA (opcional, con la clave del usuario) ----------
+  const AI_MODEL = "claude-opus-5-5";
+  const carKey = () => [S.last.vinMake || "coche", S.last.vinYear || ""].join(" ").trim();
+  const AI_SYSTEM = "Eres un mecánico de diagnóstico con mucha experiencia. Explicas averías a conductores sin conocimientos técnicos, en español de España, con frases claras. " +
+    "Responde en texto plano, sin Markdown ni símbolos de formato, con estos apartados en este orden, cada uno empezando por su título seguido de dos puntos: " +
+    "Qué significa, Puedo seguir circulando, Causas más probables en este coche, Qué revisar primero, Coste orientativo en España. " +
+    "Si el código es propio del fabricante y no estás seguro de su significado exacto para este modelo, dilo claramente y explica qué tipo de fallo suele ser; no inventes datos concretos. " +
+    "Sé breve: unas 200 palabras en total.";
+  async function explainAI(ctx) {
+    const key = store.get("aiKey", "");
+    if (!key) {
+      sheet(`<h3>Explicaciones con IA</h3><p style="color:var(--mut);line-height:1.5">Para usar esta función, añade tu clave de la API de Claude en <b>Coche → Datos</b>. Es opcional: el resto de la app funciona sin ella.</p><button class="btn primary full" id="goAi">Ir a ajustes</button>`);
+      $("#goAi").onclick = () => { closeSheet(); go("car", "info"); renderInfo(); };
+      return;
+    }
+    const ck = `${carKey()}|${ctx.module}|${ctx.code}`, cache = store.get("aiCache", {});
+    sheet(`<span class="pill p1">Explicación con IA</span><h3 style="margin-top:10px">${esc(ctx.code)}</h3><small style="color:var(--mut)">${esc(ctx.module)} · ${esc(carKey())}</small>
+      <div id="aiOut" style="white-space:pre-wrap;line-height:1.55;margin-top:12px">Pensando…</div>
+      <p style="color:var(--mut);font-size:12px;margin-top:14px">Escrito por Claude con el código, la centralita, la marca y el año. No se envía el VIN. Puede equivocarse: confírmalo con un taller.</p>
+      <div class="row gap"><button class="btn small ghost" id="aiAgain">Volver a generar</button><button class="btn small" id="aiShare">Compartir</button></div>`);
+    const out = $("#aiOut");
+    $("#aiShare").onclick = () => shareText(`${ctx.code} (${ctx.module}, ${carKey()})\n\n${out.textContent}`);
+    $("#aiAgain").onclick = () => { const c = store.get("aiCache", {}); delete c[ck]; store.set("aiCache", c); explainAI(ctx); };
+    if (cache[ck]) { out.textContent = cache[ck]; return; }
+    const prompt = [
+      `Vehículo: ${carKey()}`,
+      `Centralita: ${ctx.module}`,
+      `Código: ${ctx.code}`,
+      ctx.status ? `Estado: ${ctx.status}` : "",
+      ctx.desc ? `Descripción genérica: ${ctx.desc}` : "",
+      ctx.freeze && ctx.freeze.vals.length ? "Sensores cuando apareció: " + ctx.freeze.vals.map(v => `${v.n} ${fmt(v.v, 1)} ${v.u}`).join("; ") : "",
+      "Explícame esta avería."
+    ].filter(Boolean).join("\n");
+    try {
+      const { default: Anthropic } = await import("https://esm.sh/@anthropic-ai/sdk");
+      const client = new Anthropic({ apiKey: key, dangerouslyAllowBrowser: true });
+      const stream = client.beta.messages.stream({
+        model: AI_MODEL,
+        max_tokens: 4000,
+        betas: ["server-side-fallback-2026-07-01"],
+        fallbacks: "default",
+        output_config: { effort: "medium" },
+        system: AI_SYSTEM,
+        messages: [{ role: "user", content: prompt }]
+      });
+      let text = "";
+      for await (const ev of stream) {
+        if (ev.type === "content_block_delta" && ev.delta.type === "text_delta") { text += ev.delta.text; out.textContent = text; }
+      }
+      const final = await stream.finalMessage();
+      if (final.stop_reason === "refusal") { out.textContent = "La IA no ha podido responder a esta consulta. Prueba con «Buscar» o consulta a un taller."; return; }
+      if (final.stop_reason === "max_tokens") text += "\n\n(Respuesta cortada.)";
+      out.textContent = text;
+      const c = store.get("aiCache", {}); c[ck] = text; store.set("aiCache", c);
+    } catch (e) {
+      const st = e && e.status;
+      out.textContent = st === 401 ? "La clave de la API no es válida. Revísala en Coche → Datos."
+        : st === 429 ? "Has superado el límite de uso de tu cuenta. Espera un momento y vuelve a intentarlo."
+        : st === 402 || /credit|billing/i.test(e && e.message || "") ? "Tu cuenta de la API no tiene saldo. Añádelo en la consola de Anthropic."
+        : "No se ha podido contactar con la IA: " + ((e && e.message) || e) + ". Comprueba la conexión a internet.";
+    }
+  }
+
+  // ---------- Ajustes: IA y grabaciones ----------
+  function renderSettings() {
+    const has = !!store.get("aiKey", "");
+    $("#aiState").textContent = has ? "Clave guardada en este móvil." : "Sin clave: las explicaciones con IA están desactivadas.";
+    $("#aiDel").classList.toggle("hidden", !has);
+    $("#recToggle").textContent = OBD.rec ? `Parar y descargar (${OBD.rec.length} respuestas)` : "Empezar a grabar";
+    $("#recToggle").classList.toggle("danger", !!OBD.rec);
+  }
+  $("#aiSave").onclick = () => { const v = $("#aiKey").value.trim(); if (!v) return; store.set("aiKey", v); $("#aiKey").value = ""; renderSettings(); toast("Clave guardada"); };
+  $("#aiDel").onclick = () => { store.set("aiKey", ""); renderSettings(); toast("Clave borrada"); };
+  $("#recToggle").onclick = () => {
+    if (OBD.rec) {
+      const data = { app: "Motora", version: 1, fecha: new Date().toISOString(), car: carKey(), adapter: S.info && S.info.adapter, log: OBD.rec };
+      OBD.rec = null; renderSettings();
+      download(`motora-grabacion-${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify(data), "application/json");
+    } else { OBD.rec = []; renderSettings(); toast("Grabando: usa la app con normalidad (escanea, mira datos en vivo…)"); }
+  };
+  setInterval(() => { if (OBD.rec && $("#recToggle")) renderSettings(); }, 2000);
+  $("#replayFile").onchange = async e => {
+    const f = e.target.files[0]; if (!f) return;
+    try {
+      const data = JSON.parse(await f.text());
+      if (!Array.isArray(data.log)) throw new Error("no es una grabación de Motora");
+      if (S.connected) { stopLive(); OBD.disconnect(); S.connected = false; }
+      await connect(data);
+    } catch (err) { toast("No se ha podido cargar: " + (err.message || err)); }
+    e.target.value = "";
+  };
+  $$('#carSeg button[data-sub="info"]').forEach(b => b.addEventListener("click", renderSettings));
+
   // ---------- Inicio ----------
-  renderHome(); renderDtcs(); renderHistory(); renderMaint(); renderInfo(); renderDpf(false);
+  renderSettings();
+  renderHome(); renderDtcs(); renderHistory(); renderMaint(); renderInfo(); renderDpf(false); renderEcus();
   if ("serviceWorker" in navigator && location.protocol.startsWith("http")) navigator.serviceWorker.register("sw.js").catch(() => {});
   if (new URLSearchParams(location.search).has("demo")) connect(true);
 })();

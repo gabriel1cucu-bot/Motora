@@ -69,7 +69,8 @@ a.btn{color:var(--tx)}
 .dtc{display:flex;gap:12px;align-items:center;width:100%;text-align:left;background:var(--card);border:1px solid var(--line);border-left:4px solid var(--warn);border-radius:16px;padding:14px;margin-bottom:8px}
 .dtc.s1{border-left-color:var(--info)}.dtc.s3{border-left-color:var(--bad)}
 .dtc .code{font-family:ui-monospace,Menlo,Consolas,monospace;font-weight:800;font-size:16px;min-width:62px}
-.dtc .d{flex:1;font-size:14px;line-height:1.35}
+.dtc .d{flex:1;min-width:0;font-size:14px;line-height:1.35}
+.dtc .tag{flex:none}
 .dtc .tag{font-size:11px;font-weight:700;padding:3px 8px;border-radius:99px;background:#ffffff10;color:var(--mut);white-space:nowrap}
 .grp{font-size:13px;color:var(--mut);margin:14px 2px 8px;font-weight:700}
 .allgood{text-align:center;padding:26px 16px}
@@ -150,3 +151,14 @@ input[type=number],input[type=text],input[type=date],select{width:100%;backgroun
 .chk{display:flex;gap:12px;align-items:flex-start;padding:12px 0;border-bottom:1px solid var(--line);font-size:15px;line-height:1.4}
 .chk input{width:22px;height:22px;flex:none;accent-color:var(--accent);margin-top:1px}
 .chk .auto{font-size:12px;font-weight:700;margin-left:auto;white-space:nowrap}
+
+/* centralitas */
+.ecu{display:block;width:100%;text-align:left}
+.ecu .top2{display:flex;justify-content:space-between;align-items:center;gap:10px}
+.ecu .cnt{font-weight:800;font-size:13px;padding:3px 9px;border-radius:99px;background:#3ddc9722;color:var(--ok);flex:none}
+.ecu.has .cnt{background:#ffb54722;color:var(--warn)}
+.ecu small{color:var(--mut);font-size:12px}
+.ecu-d{margin-top:10px;border-top:1px solid var(--line);padding-top:8px;display:grid;gap:8px}
+.ecu-d .row{justify-content:space-between;gap:10px;align-items:flex-start}
+.ecu-d code{font-family:ui-monospace,Menlo,Consolas,monospace;font-weight:800}
+select{appearance:none}

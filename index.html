@@ -70,6 +70,15 @@
       </div>
       <div id="dtcList"></div>
       <button class="btn danger full hidden" id="clearBtn">Borrar códigos y apagar testigo</button>
+      <div class="row gap" style="margin-top:8px"><button class="btn" id="reportBtn" style="flex:1">Compartir informe completo</button><button class="btn ghost small" id="reportJson">JSON</button></div>
+      <h2 class="sec">Todas las centralitas</h2>
+      <div class="card">
+        <p>Busca averías también en ABS, airbag, cambio, carrocería, cuadro, climatización y el resto de centralitas que respondan. Funciona en coches con bus CAN (aprox. de 2008 en adelante). Hazlo con el coche parado y el contacto puesto; tarda entre 30 segundos y 2 minutos.</p>
+        <div class="row gap"><select id="ecuMode" aria-label="Tipo de coche"><option value="auto">Cualquier marca</option><option value="bmw">BMW 2008–2018 (experimental)</option></select><button class="btn primary" id="ecuScan" style="flex:none">Escanear</button></div>
+        <div class="bar hidden" id="ecuBar"><i style="width:0%"></i></div>
+        <small id="ecuMsg" style="color:var(--mut);display:block;margin-top:8px"></small>
+      </div>
+      <div id="ecuList"></div>
       <h2 class="sec">Historial de escaneos</h2>
       <div id="history" class="list"></div>
     </section>
@@ -103,6 +112,11 @@
       </div>
       <div id="maintList" class="list"></div>
       <button class="btn ghost full" id="addMaint">+ Añadir tarea</button>
+      <div class="card" style="margin-top:16px">
+        <b>Funciones de taller</b>
+        <p>Puesta a cero del aviso de mantenimiento, freno de mano eléctrico para cambiar pastillas, registro de batería nueva, regeneración forzada del filtro de partículas, codificación de inyectores o adaptación de piezas.</p>
+        <p>Cada marca las hace con comandos propios y, en los coches recientes, con un acceso de seguridad del fabricante. Motora todavía no las incluye: un comando equivocado puede dejar un sistema del coche fuera de servicio. Se irán añadiendo marca a marca cuando haya documentación técnica fiable.</p>
+      </div>
     </section>
 
     <!-- COCHE -->
@@ -143,6 +157,16 @@
       </div>
       <div class="sub" data-sub="info">
         <div id="infoOut" class="list"></div>
+        <div class="card"><b>Explicaciones con IA (opcional)</b>
+          <p>Con tu propia clave de la API de Claude, cada avería se puede explicar para tu coche concreto: qué significa, si puedes circular, causas probables y qué revisar. Cada explicación cuesta unos céntimos en tu cuenta de Anthropic. Solo se envía el código, la centralita, la marca y el año, nunca el VIN.</p>
+          <div class="row gap"><input type="password" id="aiKey" placeholder="sk-ant-…" autocomplete="off" aria-label="Clave de la API de Claude"><button class="btn small" id="aiSave" style="flex:none">Guardar</button></div>
+          <small id="aiState" style="color:var(--mut);display:block;margin-top:8px"></small>
+          <button class="btn small ghost hidden" id="aiDel" style="margin-top:6px">Borrar clave</button>
+          <p style="font-size:12px;margin-top:8px">La clave se guarda solo en este móvil. Créala en console.anthropic.com y ponle un límite de gasto.</p></div>
+        <div class="card"><b>Grabar las respuestas del coche</b>
+          <p>Guarda todo lo que contesta tu coche mientras usas la app (escaneos, centralitas, datos en vivo). Luego puedes reproducirlo sin el coche, o enviárselo a quien te ayude a revisar un problema.</p>
+          <button class="btn full" id="recToggle">Empezar a grabar</button>
+          <label class="btn ghost full" style="display:block;text-align:center;margin-top:8px;cursor:pointer">Reproducir una grabación<input type="file" id="replayFile" accept=".json,application/json" hidden></label></div>
         <div class="card"><b>Exportar y borrar</b><p>Todos tus datos se guardan solo en este móvil.</p>
           <div class="row gap"><button class="btn small" id="exportAll">Exportar copia</button><button class="btn small danger" id="wipeAll">Borrar todo</button></div></div>
       </div>

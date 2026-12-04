@@ -106,3 +106,27 @@ window.WMI = {
   SAL: "Land Rover", SAJ: "Jaguar", ZHW: "Lamborghini", ZFF: "Ferrari", TSM: "Suzuki (Hungría)", JS2: "Suzuki",
   MAL: "Hyundai (India)", LSJ: "MG (SAIC)", VXK: "Opel/DS (Stellantis)"
 };
+
+// Subtipo de fallo (FTB, tercer byte de los códigos UDS) según SAE J2012 / ISO 15031-6
+window.FTB = {
+  0x00: "", 0x01: "fallo eléctrico general", 0x02: "fallo de señal general", 0x04: "fallo interno del sistema", 0x07: "fallo mecánico",
+  0x11: "cortocircuito a masa", 0x12: "cortocircuito a positivo", 0x13: "circuito abierto", 0x14: "cortocircuito a masa o circuito abierto",
+  0x15: "cortocircuito a positivo o circuito abierto", 0x16: "tensión por debajo del umbral", 0x17: "tensión por encima del umbral",
+  0x1C: "tensión fuera de rango", 0x29: "señal no válida", 0x31: "sin señal", 0x42: "fallo de memoria", 0x44: "fallo de memoria de datos",
+  0x45: "fallo de memoria de programa", 0x46: "fallo de memoria de calibración", 0x47: "fallo del vigilante interno (watchdog)",
+  0x49: "fallo electrónico interno", 0x51: "sin programar", 0x54: "falta calibración", 0x55: "sin configurar",
+  0x62: "señales que no coinciden", 0x64: "señal poco plausible", 0x71: "actuador atascado", 0x72: "actuador atascado abierto",
+  0x73: "actuador atascado cerrado", 0x81: "datos recibidos no válidos", 0x82: "contador de mensajes incorrecto",
+  0x83: "valor de protección del mensaje incorrecto", 0x87: "mensaje ausente", 0x88: "bus de comunicación desactivado (bus off)",
+  0x92: "rendimiento o respuesta incorrectos", 0x94: "funcionamiento inesperado", 0x96: "fallo interno del componente",
+  0x98: "temperatura del componente por encima del umbral"
+};
+
+// Nombres orientativos de centralitas cuando no dicen el suyo
+window.ECU_NAMES = {
+  std: { 0x7E0: "Motor", 0x7E1: "Cambio automático", 0x7E2: "Sistema híbrido / batería", 0x7E4: "Batería de alta tensión" },
+  // Direcciones habituales en BMW serie F (2009–2018); pueden variar según modelo
+  bmw: { 0x01: "Airbag", 0x10: "Pasarela central", 0x12: "Motor", 0x18: "Cambio automático", 0x29: "Frenos ABS / DSC",
+    0x30: "Dirección asistida", 0x40: "Acceso y arranque", 0x60: "Cuadro de instrumentos", 0x63: "Multimedia",
+    0x72: "Luces y carrocería", 0x78: "Climatización" }
+};
