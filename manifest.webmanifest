@@ -1,0 +1,15 @@
+{
+  "name": "Motora · Diagnóstico del coche",
+  "short_name": "Motora",
+  "description": "Diagnóstico OBD2: averías explicadas, datos en vivo, comprobación de coche usado y mantenimiento.",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#0c0f14",
+  "theme_color": "#0c0f14",
+  "lang": "es",
+  "icons": [
+    { "src": "icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }
+  ]
+}

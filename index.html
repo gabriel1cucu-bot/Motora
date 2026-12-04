@@ -1,0 +1,169 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#0c0f14">
+<meta name="description" content="Diagnóstico OBD2 para tu coche: averías explicadas, datos en vivo, comprobación de coche usado y mantenimiento.">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icon.svg">
+<title>Motora · Diagnóstico del coche</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<div id="app">
+  <header class="top">
+    <div class="brand"><svg viewBox="0 0 32 32" aria-hidden="true"><circle cx="16" cy="16" r="13" fill="none" stroke="currentColor" stroke-width="3" stroke-dasharray="62 20" stroke-linecap="round" transform="rotate(130 16 16)"/><path d="M16 16 L23 10" stroke="var(--accent)" stroke-width="3" stroke-linecap="round"/><circle cx="16" cy="16" r="2.6" fill="var(--accent)"/></svg><span>Motora</span></div>
+    <button id="connChip" class="chip off" aria-live="polite"><i></i><span>Sin conectar</span></button>
+  </header>
+
+  <main id="views">
+    <!-- INICIO -->
+    <section class="view active" data-view="home">
+      <div class="hello">
+        <p class="eyebrow" id="carLabel">Tu coche</p>
+        <h1 id="homeTitle">Conecta tu adaptador para empezar</h1>
+      </div>
+
+      <div class="card hero" id="healthCard">
+        <svg class="ring" viewBox="0 0 120 120"><circle cx="60" cy="60" r="50" class="ring-bg"/><circle cx="60" cy="60" r="50" class="ring-fg" id="ringFg"/></svg>
+        <div class="ring-text"><b id="scoreNum">—</b><span>salud</span></div>
+        <div class="hero-side">
+          <p id="scoreMsg">Haz un escaneo para calcular el estado de salud del coche.</p>
+          <button class="btn primary" id="heroAction">Conectar</button>
+          <button class="btn ghost small" id="demoBtn">Probar sin coche (demo)</button>
+        </div>
+      </div>
+
+      <div class="grid4" id="statGrid">
+        <button class="stat" data-go="diag"><span class="ico">⚠</span><b id="stCodes">—</b><small>Averías</small></button>
+        <button class="stat" data-go="car" data-sub="battery"><span class="ico">⚡</span><b id="stVolt">—</b><small>Batería</small></button>
+        <button class="stat" data-go="live"><span class="ico">🌡</span><b id="stTemp">—</b><small>Motor</small></button>
+        <button class="stat" data-go="car" data-sub="ready"><span class="ico">✓</span><b id="stReady">—</b><small>ITV / emisiones</small></button>
+      </div>
+
+      <h2 class="sec">Acciones rápidas</h2>
+      <div class="actions">
+        <button class="action" data-go="diag" data-run="scan"><span>🔍</span><div><b>Escaneo completo</b><small>Averías guardadas, pendientes y permanentes</small></div></button>
+        <button class="action" data-go="car" data-sub="dpf"><span>🔥</span><div><b>Regenerar filtro de partículas</b><small>Estado del DPF y regeneración guiada por voz</small></div></button>
+        <button class="action" data-go="car" data-sub="used"><span>🚗</span><div><b>Comprobar coche usado</b><small>Detecta códigos borrados y testigos ocultos</small></div></button>
+        <button class="action" data-go="live"><span>📈</span><div><b>Datos en vivo</b><small>Sensores, consumo y grabación de trayectos</small></div></button>
+        <button class="action" data-go="maint"><span>🛠</span><div><b>Mantenimiento</b><small id="maintHint">Aceite, filtros, frenos e ITV</small></div></button>
+      </div>
+
+      <div class="card tip" id="tipCard">
+        <b>¿Qué adaptador necesito?</b>
+        <p>Cualquier adaptador OBD2 <em>ELM327 Bluetooth LE (4.0+)</em>. Se enchufa en la toma OBD bajo el volante. Funciona desde Chrome en Android; en iPhone usa un navegador con Web Bluetooth (p. ej. Bluefy).</p>
+      </div>
+    </section>
+
+    <!-- DIAGNÓSTICO -->
+    <section class="view" data-view="diag">
+      <div class="hello"><p class="eyebrow">Diagnóstico</p><h1>Averías del motor</h1></div>
+      <div class="card scanbox">
+        <div class="radar" id="radar"><i></i><i></i><i></i><span id="radarTxt">Listo</span></div>
+        <div>
+          <p id="scanMsg">Lee los códigos de la centralita del motor y te explicamos qué significan, si puedes circular y cuánto suele costar.</p>
+          <button class="btn primary" id="scanBtn">Escanear ahora</button>
+        </div>
+      </div>
+      <div id="dtcList"></div>
+      <button class="btn danger full hidden" id="clearBtn">Borrar códigos y apagar testigo</button>
+      <h2 class="sec">Historial de escaneos</h2>
+      <div id="history" class="list"></div>
+    </section>
+
+    <!-- EN VIVO -->
+    <section class="view" data-view="live">
+      <div class="hello row"><div><p class="eyebrow">Datos en vivo</p><h1>Panel</h1></div>
+        <div class="row gap"><button class="btn small" id="recBtn">● Grabar</button><button class="btn small ghost" id="csvBtn" disabled>CSV</button></div></div>
+      <div class="gauges">
+        <div class="gauge" data-k="rpm" data-max="7000"><svg viewBox="0 0 100 70"><path class="g-bg" d="M10 62 A42 42 0 1 1 90 62"/><path class="g-fg" d="M10 62 A42 42 0 1 1 90 62"/></svg><b>—</b><small>rpm</small></div>
+        <div class="gauge" data-k="speed" data-max="220"><svg viewBox="0 0 100 70"><path class="g-bg" d="M10 62 A42 42 0 1 1 90 62"/><path class="g-fg" d="M10 62 A42 42 0 1 1 90 62"/></svg><b>—</b><small>km/h</small></div>
+        <div class="gauge" data-k="coolant" data-max="130"><svg viewBox="0 0 100 70"><path class="g-bg" d="M10 62 A42 42 0 1 1 90 62"/><path class="g-fg" d="M10 62 A42 42 0 1 1 90 62"/></svg><b>—</b><small>°C motor</small></div>
+        <div class="gauge" data-k="volt" data-max="16"><svg viewBox="0 0 100 70"><path class="g-bg" d="M10 62 A42 42 0 1 1 90 62"/><path class="g-fg" d="M10 62 A42 42 0 1 1 90 62"/></svg><b>—</b><small>voltios</small></div>
+      </div>
+      <div class="card trip">
+        <div><small>Consumo</small><b id="tFuel">—</b></div>
+        <div><small>Distancia</small><b id="tDist">0,0 km</b></div>
+        <div><small>Vel. media</small><b id="tAvg">—</b></div>
+        <div><small>Rpm máx.</small><b id="tMax">—</b></div>
+      </div>
+      <h2 class="sec">Sensores <small id="hz"></small></h2>
+      <div id="sensorList" class="list"></div>
+    </section>
+
+    <!-- MANTENIMIENTO -->
+    <section class="view" data-view="maint">
+      <div class="hello"><p class="eyebrow">Mantenimiento</p><h1>Plan del coche</h1></div>
+      <div class="card odo">
+        <label for="odoIn">Kilómetros actuales</label>
+        <div class="row gap"><input id="odoIn" type="number" inputmode="numeric" placeholder="p. ej. 87500"><button class="btn small" id="odoRead" title="Leer del coche si lo admite">Leer</button></div>
+      </div>
+      <div id="maintList" class="list"></div>
+      <button class="btn ghost full" id="addMaint">+ Añadir tarea</button>
+    </section>
+
+    <!-- COCHE -->
+    <section class="view" data-view="car">
+      <div class="hello"><p class="eyebrow">Coche</p><h1>Informes y pruebas</h1></div>
+      <div class="seg" id="carSeg">
+        <button data-sub="dpf" class="on">DPF</button><button data-sub="used">Usado</button><button data-sub="ready">ITV</button><button data-sub="battery">Batería</button><button data-sub="info">Datos</button>
+      </div>
+      <div class="sub on" data-sub="dpf">
+        <div id="dpfStatus"></div>
+        <div class="card">
+          <b>Regeneración en marcha guiada</b>
+          <p>Calienta el filtro de partículas hasta que quema el hollín. Te guía por voz para que no mires el móvil mientras conduces.</p>
+          <button class="btn primary full" id="regenBtn">Empezar regeneración</button>
+        </div>
+        <div class="card">
+          <b>¿Y la regeneración en parado (forzada)?</b>
+          <p>Renault la activa con un comando propio de su herramienta de taller, y en los modelos recientes, como la Express de 2023, la centralita está protegida por una pasarela de seguridad que exige autenticarse con Renault. Una app OBD sin esa autorización no puede activarla de forma segura. Si la regeneración en marcha no funciona, la forzada debe hacerla un taller con equipo homologado para Renault.</p>
+        </div>
+      </div>
+      <div class="sub" data-sub="used">
+        <div class="card"><p>Antes de comprar un coche de segunda mano, comprueba si alguien ha borrado averías justo antes de enseñártelo, si el testigo ha estado encendido o si hay averías pendientes que aún no se ven.</p>
+        <button class="btn primary full" id="usedBtn">Generar informe</button></div>
+        <div id="usedOut"></div>
+      </div>
+      <div class="sub" data-sub="ready">
+        <div class="card"><p>Los <b>monitores de disponibilidad</b> indican si los autodiagnósticos de emisiones han terminado. Con monitores incompletos, el coche puede no pasar la prueba de emisiones de la ITV.</p>
+        <button class="btn primary full" id="readyBtn">Comprobar monitores</button></div>
+        <div id="readyOut" class="list"></div>
+      </div>
+      <div class="sub" data-sub="battery">
+        <div class="card batt">
+          <div class="bigv"><b id="bVolt">—</b><span>V</span></div>
+          <p id="bMsg">Mide la tensión con el motor parado y luego arrancado para comprobar batería y alternador.</p>
+          <div class="row gap"><button class="btn" id="bRest">1 · Motor parado</button><button class="btn" id="bRun">2 · Motor arrancado</button></div>
+          <div id="bOut"></div>
+        </div>
+      </div>
+      <div class="sub" data-sub="info">
+        <div id="infoOut" class="list"></div>
+        <div class="card"><b>Exportar y borrar</b><p>Todos tus datos se guardan solo en este móvil.</p>
+          <div class="row gap"><button class="btn small" id="exportAll">Exportar copia</button><button class="btn small danger" id="wipeAll">Borrar todo</button></div></div>
+      </div>
+    </section>
+  </main>
+
+  <nav class="tabs">
+    <button data-go="home" class="on"><svg viewBox="0 0 24 24"><path d="M3 11 12 4l9 7v9h-6v-6H9v6H3z"/></svg>Inicio</button>
+    <button data-go="diag"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6"/><path d="m16 16 5 5"/></svg>Averías</button>
+    <button data-go="live"><svg viewBox="0 0 24 24"><path d="M3 17 9 11l4 4 8-8"/></svg>En vivo</button>
+    <button data-go="maint"><svg viewBox="0 0 24 24"><path d="M14 6a4 4 0 0 0 5 5l-9 9-3-3 9-9a4 4 0 0 0-2-2z"/></svg>Servicio</button>
+    <button data-go="car"><svg viewBox="0 0 24 24"><path d="M4 16v-4l2-5h12l2 5v4zM4 16v3h3v-3m10 0v3h3v-3M7 13h1m8 0h1"/></svg>Coche</button>
+  </nav>
+</div>
+
+<div class="sheet-bg" id="sheetBg"></div>
+<div class="sheet" id="sheet" role="dialog" aria-modal="true"><div class="grab"></div><div id="sheetBody"></div></div>
+<div class="toast" id="toast"></div>
+
+<script src="dtc.js"></script>
+<script src="obd.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
